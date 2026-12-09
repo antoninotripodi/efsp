@@ -12,14 +12,19 @@ use crate::capture::Protocol;
 /// Executable name to look for (confirmed on Windows, Steam build).
 pub const GAME_PROCESS: &str = "eFootball.exe";
 
+/// File-name starts of the game's executable: Steam's `eFootball.exe`, and
+/// the Xbox app build's `PesConsole-Shipping_console_wgd_Master.exe`
+/// (confirmed on Windows), which keeps the engine's old project name.
+pub const GAME_EXE_PREFIXES: [&str; 2] = ["efootball", "pesconsole-shipping"];
+
 /// True if `file` (a bare file name, no folders) names the game's
-/// executable: `eFootball.exe` in any case, or another `.exe` whose name
-/// starts with "efootball", as the Xbox app / Microsoft Store build may
-/// name it differently. Only plain characters are allowed, so the name can
-/// never break out of netsh's quoting or point at another program.
+/// executable: an `.exe` whose name starts with one of
+/// [`GAME_EXE_PREFIXES`], in any case. Only plain characters are allowed,
+/// so the name can never break out of netsh's quoting or point at another
+/// program.
 pub fn is_game_exe_name(file: &str) -> bool {
     let lower = file.to_ascii_lowercase();
-    lower.starts_with("efootball")
+    GAME_EXE_PREFIXES.iter().any(|p| lower.starts_with(p))
         && lower.ends_with(".exe")
         && file
             .chars()
@@ -114,6 +119,7 @@ mod tests {
             "EFOOTBALL.EXE",
             "eFootball_Xbox.exe",
             "eFootballGame-Win64-Shipping.exe",
+            "PesConsole-Shipping_console_wgd_Master.exe",
         ] {
             assert!(is_game_exe_name(good), "{good}");
         }
@@ -125,6 +131,8 @@ mod tests {
             "eFootball..exe",
             r"eFootball\cmd.exe",
             "efsp.exe",
+            "PesConsole.dll",
+            "gamelaunchhelper.exe",
         ] {
             assert!(!is_game_exe_name(bad), "{bad}");
         }
