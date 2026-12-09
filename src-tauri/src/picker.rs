@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use efsp_core::firewall::GAME_EXE;
-use efsp_core::ports::is_game_exe_name;
 use efsp_core::picker::{Area, HelperRequest};
+use efsp_core::ports::is_game_exe_name;
 use serde::{Deserialize, Serialize};
 
 const STATE_FILE: &str = "picker.json";
@@ -83,8 +83,10 @@ pub fn gaming_root_folders(bytes: &[u8]) -> Vec<String> {
         return Vec::new();
     };
     let units: Vec<u16> = names
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .collect();
     units
         .split(|&u| u == 0)
@@ -210,7 +212,11 @@ fn find_xbox_exe() -> Option<PathBuf> {
             continue;
         }
         if let Ok(bytes) = std::fs::read(drive.join(".GamingRoot")) {
-            roots.extend(gaming_root_folders(&bytes).into_iter().map(|f| drive.join(f)));
+            roots.extend(
+                gaming_root_folders(&bytes)
+                    .into_iter()
+                    .map(|f| drive.join(f)),
+            );
         }
         roots.push(drive.join("XboxGames"));
     }
