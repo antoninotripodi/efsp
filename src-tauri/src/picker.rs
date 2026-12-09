@@ -96,9 +96,45 @@ pub fn gaming_root_folders(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// How many folders deep the Xbox lookup goes inside a game's folder: the
+/// Xbox build keeps its executable in
+/// `Content\PesConsole\console_wgd_PesShipping\Master`.
+const XBOX_SEARCH_DEPTH: usize = 6;
+
+/// The game's executable anywhere in `dir`, at most `depth` folders down:
+/// the shallowest match wins, folders in name order.
+#[cfg_attr(not(windows), allow(dead_code))] // used by the Windows Xbox lookup
+fn find_game_exe_below(dir: &Path, depth: usize) -> Option<PathBuf> {
+    if let Some(exe) = game_exe_in(dir) {
+        return Some(exe);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    subdirs.sort();
+    subdirs
+        .iter()
+        .find_map(|sub| find_game_exe_below(sub, depth - 1))
+}
+
+/// True if an Xbox app game folder's name looks like eFootball's.
+#[cfg_attr(not(windows), allow(dead_code))] // used by the Windows Xbox lookup
+fn is_xbox_game_folder(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["efootball", "pesconsole", "konami"]
+        .iter()
+        .any(|k| lower.contains(k))
+}
+
 /// The game's executable under any of these Xbox app game folders (such as
-/// `C:\XboxGames`): each game has its own folder, with the files in
-/// `Content` (or, for older installs, in the folder itself).
+/// `C:\XboxGames`): each game has its own folder, with the files under
+/// `Content`, possibly several folders down.
 #[cfg_attr(not(windows), allow(dead_code))] // used by the Windows Xbox lookup
 pub fn find_in_xbox_roots(roots: &[PathBuf]) -> Option<PathBuf> {
     for root in roots {
@@ -107,20 +143,18 @@ pub fn find_in_xbox_roots(roots: &[PathBuf]) -> Option<PathBuf> {
         };
         let mut games: Vec<PathBuf> = dirs
             .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())
             .filter(|p| {
-                p.is_dir()
-                    && p.file_name()
-                        .and_then(|f| f.to_str())
-                        .is_some_and(|f| f.to_ascii_lowercase().contains("efootball"))
+                p.file_name()
+                    .and_then(|f| f.to_str())
+                    .is_some_and(is_xbox_game_folder)
             })
             .collect();
         games.sort();
         for game in games {
-            for dir in [game.join("Content"), game] {
-                if let Some(exe) = game_exe_in(&dir) {
-                    return Some(exe);
-                }
+            if let Some(exe) = find_game_exe_below(&game, XBOX_SEARCH_DEPTH) {
+                return Some(exe);
             }
         }
     }
@@ -464,6 +498,24 @@ mod tests {
             find_in_xbox_roots(std::slice::from_ref(&root)),
             Some(content.join("eFootball.exe"))
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_the_xbox_builds_executable_several_folders_down() {
+        let root = std::env::temp_dir().join(format!("efsp-xbox-deep-{}", std::process::id()));
+        let content = root.join("eFootball").join("Content");
+        let master = content
+            .join("PesConsole")
+            .join("console_wgd_PesShipping")
+            .join("Master");
+        std::fs::create_dir_all(&master).unwrap();
+        std::fs::write(content.join("gamelaunchhelper.exe"), b"").unwrap();
+        std::fs::write(master.join("Party.dll"), b"").unwrap();
+        assert_eq!(find_in_xbox_roots(std::slice::from_ref(&root)), None);
+        let exe = master.join("PesConsole-Shipping_console_wgd_Master.exe");
+        std::fs::write(&exe, b"").unwrap();
+        assert_eq!(find_in_xbox_roots(std::slice::from_ref(&root)), Some(exe));
         let _ = std::fs::remove_dir_all(&root);
     }
 
