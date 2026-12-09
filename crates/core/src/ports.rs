@@ -9,8 +9,23 @@ use std::fmt::Write;
 
 use crate::capture::Protocol;
 
-/// Executable name to look for (confirmed on Windows).
+/// Executable name to look for (confirmed on Windows, Steam build).
 pub const GAME_PROCESS: &str = "eFootball.exe";
+
+/// True if `file` (a bare file name, no folders) names the game's
+/// executable: `eFootball.exe` in any case, or another `.exe` whose name
+/// starts with "efootball", as the Xbox app / Microsoft Store build may
+/// name it differently. Only plain characters are allowed, so the name can
+/// never break out of netsh's quoting or point at another program.
+pub fn is_game_exe_name(file: &str) -> bool {
+    let lower = file.to_ascii_lowercase();
+    lower.starts_with("efootball")
+        && lower.ends_with(".exe")
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+        && !file.contains("..")
+}
 
 /// How often to re-read the game's ports.
 pub const POLL_INTERVAL_MS: u64 = 500;
@@ -90,6 +105,29 @@ mod tests {
         list.iter()
             .map(|&(protocol, port)| GamePort { protocol, port })
             .collect()
+    }
+
+    #[test]
+    fn game_exe_names_cover_steam_and_xbox_builds() {
+        for good in [
+            "eFootball.exe",
+            "EFOOTBALL.EXE",
+            "eFootball_Xbox.exe",
+            "eFootballGame-Win64-Shipping.exe",
+        ] {
+            assert!(is_game_exe_name(good), "{good}");
+        }
+        for bad in [
+            "other.exe",
+            "eFootball.dll",
+            "eFootball",
+            "eFoot\"ball.exe",
+            "eFootball..exe",
+            r"eFootball\cmd.exe",
+            "efsp.exe",
+        ] {
+            assert!(!is_game_exe_name(bad), "{bad}");
+        }
     }
 
     #[test]

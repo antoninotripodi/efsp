@@ -185,7 +185,7 @@ pub fn validate(rule: &Rule) -> Result<(), FirewallError> {
     let is_game = program
         .rsplit('\\')
         .next()
-        .is_some_and(|file| file.eq_ignore_ascii_case(GAME_EXE));
+        .is_some_and(crate::ports::is_game_exe_name);
     if !absolute || !is_game || program.contains(['"', '\n', '\r']) {
         return Err(FirewallError::BadProgram(name()));
     }
@@ -453,6 +453,9 @@ mod tests {
         let mut r = rule("x");
         r.program =
             PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\eFootball\EFOOTBALL.EXE");
+        assert_eq!(validate(&r), Ok(()));
+        // The Xbox app's install folder.
+        r.program = PathBuf::from(r"C:\XboxGames\eFootball\Content\eFootball.exe");
         assert_eq!(validate(&r), Ok(()));
     }
 

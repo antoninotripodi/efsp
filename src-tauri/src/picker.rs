@@ -2,13 +2,14 @@
 //! from `efsp_core::picker`; this module finds eFootball.exe, remembers which
 //! cities are switched off, and runs the elevated helper.
 //!
-//! The game's path comes from Steam's own install records (or a file the
-//! player picks), never from the running game: opening the game's process
-//! is off limits.
+//! The game's path comes from Steam's own install records, the Xbox app's
+//! game folders (or a file the player picks), never from the running game:
+//! opening the game's process is off limits.
 
 use std::path::{Path, PathBuf};
 
 use efsp_core::firewall::GAME_EXE;
+use efsp_core::ports::is_game_exe_name;
 use efsp_core::picker::{Area, HelperRequest};
 use serde::{Deserialize, Serialize};
 
@@ -43,12 +44,85 @@ pub fn save(config_dir: &Path, state: &PickerState) -> Result<(), String> {
     std::fs::rename(&tmp, config_dir.join(STATE_FILE)).map_err(|e| e.to_string())
 }
 
-/// True if `path` names eFootball.exe (any case) and exists.
+/// True if `path` names the game's executable (eFootball.exe, any case, or
+/// the Xbox build's name; see `is_game_exe_name`) and exists.
 pub fn is_game_exe(path: &Path) -> bool {
     path.file_name()
         .and_then(|f| f.to_str())
-        .is_some_and(|f| f.eq_ignore_ascii_case(GAME_EXE))
+        .is_some_and(is_game_exe_name)
         && path.is_file()
+}
+
+/// The game's executable directly inside `dir`: eFootball.exe first, else
+/// any other file that passes `is_game_exe`.
+#[cfg_attr(not(windows), allow(dead_code))] // used by the Windows Xbox lookup
+fn game_exe_in(dir: &Path) -> Option<PathBuf> {
+    let usual = dir.join(GAME_EXE);
+    if is_game_exe(&usual) {
+        return Some(usual);
+    }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_game_exe(p))
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
+/// Folders a `.GamingRoot` file (kept by the Xbox app at the root of each
+/// drive it installs games on) points to, relative to that drive. The file
+/// is "RGBX", a 4-byte count, then UTF-16 folder names ending in a 0.
+#[cfg_attr(not(windows), allow(dead_code))] // used by the Windows Xbox lookup
+pub fn gaming_root_folders(bytes: &[u8]) -> Vec<String> {
+    let Some(rest) = bytes.strip_prefix(b"RGBX") else {
+        return Vec::new();
+    };
+    let Some(names) = rest.get(4..) else {
+        return Vec::new();
+    };
+    let units: Vec<u16> = names
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    units
+        .split(|&u| u == 0)
+        .map(String::from_utf16_lossy)
+        .map(|s| s.trim().trim_start_matches('\\').to_owned())
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .collect()
+}
+
+/// The game's executable under any of these Xbox app game folders (such as
+/// `C:\XboxGames`): each game has its own folder, with the files in
+/// `Content` (or, for older installs, in the folder itself).
+#[cfg_attr(not(windows), allow(dead_code))] // used by the Windows Xbox lookup
+pub fn find_in_xbox_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+    for root in roots {
+        let Ok(dirs) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut games: Vec<PathBuf> = dirs
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .and_then(|f| f.to_str())
+                        .is_some_and(|f| f.to_ascii_lowercase().contains("efootball"))
+            })
+            .collect();
+        games.sort();
+        for game in games {
+            for dir in [game.join("Content"), game] {
+                if let Some(exe) = game_exe_in(&dir) {
+                    return Some(exe);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// eFootball's Steam app id: Steam records each installed game in
@@ -117,11 +191,42 @@ pub fn find_in_libraries(libraries: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// Finds the game: Steam's install records first, then the Xbox app's
+/// game folders.
+#[cfg(windows)]
+pub fn find_game_exe() -> Option<PathBuf> {
+    find_steam_exe().or_else(find_xbox_exe)
+}
+
+/// Finds the game in the Xbox app's game folders on every drive: the ones
+/// each drive's `.GamingRoot` lists, the default `XboxGames`, and the older
+/// `Program Files\ModifiableWindowsApps`.
+#[cfg(windows)]
+fn find_xbox_exe() -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    for letter in b'C'..=b'Z' {
+        let drive = PathBuf::from(format!("{}:\\", letter as char));
+        if !drive.is_dir() {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(drive.join(".GamingRoot")) {
+            roots.extend(gaming_root_folders(&bytes).into_iter().map(|f| drive.join(f)));
+        }
+        roots.push(drive.join("XboxGames"));
+    }
+    roots.push(PathBuf::from(r"C:\Program Files\ModifiableWindowsApps"));
+    roots.dedup_by(|a, b| {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    });
+    find_in_xbox_roots(&roots)
+}
+
 /// Finds eFootball.exe through Steam's install records: Steam itself from
 /// the user's and the machine's registry (or its default folder), then
 /// every library it lists.
 #[cfg(windows)]
-pub fn find_game_exe() -> Option<PathBuf> {
+fn find_steam_exe() -> Option<PathBuf> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     let read = |hive, key: &str, value: &str| -> Option<String> {
@@ -324,6 +429,36 @@ mod tests {
         );
         assert!(!is_game_exe(&game.join("other.exe")));
         let _ = std::fs::remove_dir_all(&lib);
+    }
+
+    #[test]
+    fn reads_the_xbox_apps_gaming_root_file() {
+        let mut bytes = b"RGBX".to_vec();
+        bytes.extend(1u32.to_le_bytes());
+        for u in "\\XboxGames".encode_utf16().chain([0]) {
+            bytes.extend(u.to_le_bytes());
+        }
+        assert_eq!(gaming_root_folders(&bytes), ["XboxGames"]);
+        assert!(gaming_root_folders(b"nope").is_empty());
+        assert!(gaming_root_folders(b"RGBX").is_empty());
+    }
+
+    #[test]
+    fn finds_the_game_in_an_xbox_folder() {
+        let root = std::env::temp_dir().join(format!("efsp-xbox-{}", std::process::id()));
+        let content = root.join("eFootball").join("Content");
+        std::fs::create_dir_all(&content).unwrap();
+        let other = root.join("Other Game").join("Content");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("eFootball.exe"), b"").unwrap();
+        assert_eq!(find_in_xbox_roots(std::slice::from_ref(&root)), None);
+        std::fs::write(content.join("gamelaunchhelper.exe"), b"").unwrap();
+        std::fs::write(content.join("eFootball.exe"), b"").unwrap();
+        assert_eq!(
+            find_in_xbox_roots(std::slice::from_ref(&root)),
+            Some(content.join("eFootball.exe"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

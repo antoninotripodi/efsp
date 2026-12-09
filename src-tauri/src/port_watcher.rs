@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 
 use efsp_core::capture::Protocol;
-use efsp_core::ports::{GAME_PROCESS, GamePort, GameState, PortWatcher};
+use efsp_core::ports::{GamePort, GameState, PortWatcher, is_game_exe_name};
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, get_sockets_info};
 
 #[derive(Default)]
@@ -22,7 +22,7 @@ pub struct WindowsPortWatcher;
 
 impl PortWatcher for WindowsPortWatcher {
     fn poll(&mut self) -> Result<GameState, String> {
-        let pids = toolhelp::pids_named(GAME_PROCESS)
+        let pids = toolhelp::pids_matching(is_game_exe_name)
             .map_err(|e| format!("couldn't list processes: {e}"))?;
         if pids.is_empty() {
             return Ok(GameState::NotRunning);
@@ -75,10 +75,11 @@ mod toolhelp {
         }
     }
 
-    /// PIDs of every process whose executable name matches `name`
-    /// (case-insensitive). Reads the system's process list; opens no process.
+    /// PIDs of every process whose executable name passes `matches`
+    /// (e.g. eFootball.exe from Steam or the Xbox app). Reads the system's
+    /// process list; opens no process.
     #[allow(unsafe_code)]
-    pub fn pids_named(name: &str) -> io::Result<Vec<u32>> {
+    pub fn pids_matching(matches: impl Fn(&str) -> bool) -> io::Result<Vec<u32>> {
         // SAFETY: plain FFI call with constant arguments; failure is reported
         // as INVALID_HANDLE_VALUE, which we check.
         let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -103,7 +104,7 @@ mod toolhelp {
                 .position(|&c| c == 0)
                 .unwrap_or(entry.szExeFile.len());
             let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if exe.eq_ignore_ascii_case(name) {
+            if matches(&exe) {
                 pids.push(entry.th32ProcessID);
             }
             // SAFETY: as for Process32FirstW above.

@@ -281,7 +281,8 @@ async fn picker_remove_all(app: AppHandle) -> Result<Option<PickerStatus>, Strin
     .map_err(|e| e.to_string())?
 }
 
-/// Lets the player point efsp at eFootball.exe when Steam's records don't.
+/// Lets the player point efsp at eFootball.exe when neither Steam's records
+/// nor the Xbox app's folders lead to it.
 #[tauri::command]
 async fn picker_choose_exe(app: AppHandle) -> Result<Option<PickerStatus>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -298,7 +299,7 @@ async fn picker_choose_exe(app: AppHandle) -> Result<Option<PickerStatus>, Strin
         };
         let path = chosen.into_path().map_err(|e| e.to_string())?;
         if !picker::is_game_exe(&path) {
-            return Err("That isn't eFootball.exe.".into());
+            return Err("That isn't the eFootball game file.".into());
         }
         let mut saved = picker::load(&state.config_dir);
         saved.game_exe = Some(path.to_string_lossy().into_owned());
